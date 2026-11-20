@@ -1,0 +1,15 @@
+# dbt
+target/
+dbt_packages/
+logs/
+# dados brutos (não versionar)
+data/*
+!data/.gitkeep
+# python
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+# credenciais
+*.json
+!.vscode/*.json
+.user.yml

@@ -1,0 +1,69 @@
+name: rmi_educacao
+version: "1.0.0"
+config-version: 2
+require-dbt-version: [">=1.10.0", "<2.0.0"]
+
+profile: rmi_educacao
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+
+clean-targets: ["target", "dbt_packages"]
+
+# Parâmetros de negócio centralizados: mudar o limiar não exige editar SQL.
+vars:
+  # Aluno com frequência anual abaixo deste percentual é classificado como
+  # absenteísta crônico (critério do enunciado).
+  limiar_absenteismo_cronico: 75
+  # Fonte principal (boletim): mínimo de bimestres com frequência para o aluno
+  # entrar no denominador da taxa. Um bimestre já cobre ~2 meses de aula.
+  min_bimestres_observados: 1
+  # Fonte de comparação (registro mensal): mínimo de dias corridos apurados.
+  # Evita classificar quem tem só 1 ou 2 semanas de dados.
+  min_dias_observados: 28
+  # Escolas/bairros com menos alunos elegíveis que isto têm taxa instável e
+  # recebem flag de amostra pequena (ficam fora do ranking).
+  min_alunos_ranking: 30
+  # Tolerância para registros de frequência com faltas > dias letivos.
+  tolerancia_frequencia_invalida: 0.001
+
+# Hook: resumo de avisos e erros no fim de cada execução (macros/resumo_execucao.sql).
+on-run-end:
+  - "{{ resumo_execucao(results) }}"
+
+models:
+  rmi_educacao:
+    +labels:
+      projeto: rmi
+      dominio: educacao
+    staging:
+      +materialized: view
+      +schema: staging
+      +tags: ["staging"]
+    intermediate:
+      +materialized: view
+      +schema: intermediate
+      +tags: ["intermediate"]
+    marts:
+      # Descrições do YAML copiadas para o BigQuery só nos marts, que são as
+      # tabelas abertas por quem consome. Em staging e intermediate isso dobrava
+      # as chamadas à API do BigQuery por model, e no Sandbox essas chamadas às
+      # vezes ficam sem resposta e travam o build.
+      +persist_docs:
+        relation: true
+        columns: true
+      +materialized: table
+      +schema: marts
+      +tags: ["marts", "gestao"]
+
+seeds:
+  rmi_educacao:
+    +schema: seeds
+    +tags: ["seeds"]
+
+data_tests:
+  rmi_educacao:
+    +store_failures: false

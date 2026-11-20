@@ -1,0 +1,131 @@
+version: 2
+
+sources:
+  - name: educacao
+    description: >
+      Dados educacionais da rede municipal do Rio, anonimizados e aleatorizados
+      para o desafio do RMI. Os Parquets do bucket `gs://case_vagas/rmi` são
+      carregados com `bq load` no dataset `raw` do BigQuery. Os anos foram
+      substituídos por 2000 e os bairros por hash.
+    schema: raw
+    config:
+      # O BigQuery calcula freshness pelo metadado de última modificação da
+      # tabela (não há coluna de carga na fonte). Carga é manual/anual no
+      # desafio, então os limites são largos: o objetivo é detectar uma carga
+      # esquecida, não atraso de horas.
+      freshness:
+        warn_after: {count: 30, period: day}
+        error_after: {count: 90, period: day}
+      meta:
+        # Usado só pelo target `local` (dbt-duckdb); ignorado no BigQuery.
+        external_location: "data/{name}.parquet"
+        dono: "Equipe RMI - Educação"
+    tables:
+      - name: aluno
+        description: Cadastro de alunos. 1 linha por aluno.
+        data_tests:
+          # Guarda de volume: uma carga parcial ou duplicada muda a contagem
+          # muito além da variação normal entre extrações.
+          - dbt_expectations.expect_table_row_count_to_be_between:
+              arguments:
+                min_value: 80000
+                max_value: 120000
+        columns:
+          - name: id_aluno
+            description: Hash binário (BYTES, 17 bytes) que identifica o aluno.
+            data_tests: [not_null]
+          - name: id_turma
+            description: Hash da turma. Redundante com a tabela `turma` (verificado na EDA).
+          - name: faixa_etaria
+            description: Faixa etária (0-5, 6-10, 11-14, 15-17, 18+).
+          - name: bairro
+            description: Hash do bairro de residência. Não é possível ligar ao cadastro público de bairros.
+
+      - name: escola
+        description: Cadastro de unidades escolares. 1 linha por escola.
+        data_tests:
+          - dbt_expectations.expect_table_row_count_to_be_between:
+              arguments:
+                min_value: 1200
+                max_value: 2000
+        columns:
+          - name: id_escola
+            description: Hash da escola.
+            data_tests: [not_null]
+          - name: bairro
+            description: Hash do bairro da escola (salt diferente do bairro do aluno).
+
+      - name: turma
+        description: >
+          Vínculo aluno-turma (apesar do nome, não traz série, turno nem ano letivo
+          real). 1 linha por aluno.
+        data_tests:
+          - dbt_expectations.expect_table_row_count_to_be_between:
+              arguments:
+                min_value: 80000
+                max_value: 120000
+        columns:
+          - name: ano
+            description: Ano letivo, anonimizado para 2000.
+          - name: id_turma
+            description: Hash da turma.
+            data_tests: [not_null]
+          - name: id_aluno
+            description: Hash binário do aluno.
+            data_tests: [not_null]
+
+      - name: frequencia
+        description: >
+          Frequência por aluno, turma, disciplina e período de apuração (em geral
+          mensal). Não é diária, ao contrário do que diz o enunciado.
+        data_tests:
+          - dbt_expectations.expect_table_row_count_to_be_between:
+              arguments:
+                min_value: 2000000
+                max_value: 3500000
+        columns:
+          - name: id_escola
+            description: Hash da escola.
+            data_tests: [not_null]
+          - name: id_aluno
+            description: Hash binário do aluno.
+            data_tests: [not_null]
+          - name: id_turma
+            description: Hash da turma.
+            data_tests: [not_null]
+          - name: data_inicio
+            description: Início do período de apuração (texto YYYY-MM-DD, ano 2000).
+          - name: data_fim
+            description: Fim do período de apuração (texto YYYY-MM-DD, ano 2000).
+          - name: disciplina
+            description: Código da disciplina (disciplina_1..4).
+          - name: frequencia
+            description: >
+              Documentado como `100 - (faltas / dias_letivos)`. Sem o fator 100 na
+              razão, não é um percentual (fica entre ~97 e 100). Corrigido em staging.
+
+      - name: avaliacao
+        description: Notas e frequência por aluno, turma e bimestre.
+        data_tests:
+          - dbt_expectations.expect_table_row_count_to_be_between:
+              arguments:
+                min_value: 180000
+                max_value: 280000
+        columns:
+          - name: id_aluno
+            description: Hash binário do aluno.
+            data_tests: [not_null]
+          - name: id_turma
+            description: Hash da turma.
+          - name: frequencia
+            description: Percentual de frequência geral do aluno no bimestre (0 a 100).
+          - name: bimestre
+            description: Bimestre (texto '1' a '4' na fonte).
+          - name: disciplina_1
+            description: Nota de Língua Portuguesa (0-10, com ruído de ±0,2).
+          - name: disciplina_2
+            description: Nota de Ciências (0-10, com ruído de ±0,2).
+          - name: disciplina_3
+            description: Nota de Língua Estrangeira (Inglês). 100% nula nesta extração.
+          - name: disciplina_4
+            description: Nota de Matemática (0-10, com ruído de ±0,2).

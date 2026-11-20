@@ -1,0 +1,41 @@
+# Este arquivo não contém segredos: credenciais vêm do login do gcloud (oauth)
+# ou de variáveis de ambiente. Rode os comandos dbt a partir da raiz do repo
+# (o dbt procura profiles.yml no diretório atual antes de ~/.dbt/).
+rmi_educacao:
+  target: dev
+  outputs:
+    # Desenvolvimento: usa `gcloud auth application-default login`.
+    dev:
+      type: bigquery
+      method: oauth
+      project: "{{ env_var('GCP_PROJECT_ID', 'desafio-tecnico-515021') }}"
+      dataset: "{{ env_var('DBT_DATASET', 'dbt_dev') }}"
+      location: US
+      threads: 2
+      priority: interactive
+      job_execution_timeout_seconds: 300
+      # O Sandbox às vezes deixa uma chamada sem resposta; sem estes dois
+      # limites o dbt espera para sempre. Com eles, desiste e tenta de novo.
+      job_creation_timeout_seconds: 60
+      job_retries: 3
+
+    # CI (GitHub Actions): conta de serviço injetada via secret.
+    ci:
+      type: bigquery
+      method: service-account
+      keyfile: "{{ env_var('GCP_KEYFILE_PATH', '/tmp/gcp_key.json') }}"
+      project: "{{ env_var('GCP_PROJECT_ID', 'desafio-tecnico-515021') }}"
+      dataset: "{{ env_var('DBT_DATASET', 'dbt_ci') }}"
+      location: US
+      threads: 2
+      priority: interactive
+      job_execution_timeout_seconds: 300
+      job_creation_timeout_seconds: 60
+      job_retries: 3
+
+    # Execução local sem conta GCP: lê os Parquets de data/ com DuckDB.
+    # Útil para revisar o projeto sem credenciais (pip install dbt-duckdb).
+    local:
+      type: duckdb
+      path: data/rmi_local.duckdb
+      threads: 4

@@ -1,0 +1,8 @@
+packages:
+  # Testes genéricos extras (unique_combination_of_columns, accepted_range,
+  # expression_is_true) e surrogate keys portáveis entre adapters.
+  - package: dbt-labs/dbt_utils
+    version: [">=1.3.0", "<2.0.0"]
+  # Testes estatísticos e de volume (contagem de linhas, distribuição).
+  - package: metaplane/dbt_expectations
+    version: [">=0.10.0", "<0.11.0"]
