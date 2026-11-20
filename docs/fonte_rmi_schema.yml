@@ -1,0 +1,102 @@
+# Documentação original da fonte, entregue junto com os Parquets do desafio.
+# Guardada aqui como evidência das decisões do projeto (não é lida pelo dbt):
+#   * `frequencia.frequencia` é descrita como CALCULADA por 100 - (faltas / dias),
+#     fórmula sem o fator 100: é o erro corrigido em staging.
+#   * `avaliacao.frequencia` é descrita como CAMPO ORIGINAL: por isso é a fonte
+#     principal dos marts.
+#   * `id_aluno` aparece como STRING, mas chega como BYTES nos Parquets.
+
+version: 2
+
+models:
+  - name: stg_aluno
+    description: "Tabela de cadastro de alunos anonimizada e aleatorizada para o ano letivo de 2025. Contém identificadores sintéticos, faixas etárias e bairros anonimizados."
+    columns:
+      - name: id_aluno
+        description: "Identificador único do aluno na base de dados."
+        data_type: STRING
+      - name: id_turma
+        description: "Identificador único da turma (Hash com salt aplicado sobre o id_turma original)."
+        data_type: INT64
+      - name: faixa_etaria
+        description: "Faixa etária do aluno agrupada para evitar reidentificação (ex: 0-5, 6-10, 11-14, 15-17, 18+). Derivada da coluna idade_atual."
+        data_type: STRING
+      - name: bairro
+        description: "Hash do bairro de residência do aluno (aplicado sobre o campo bairro original)."
+        data_type: INT64
+
+  - name: stg_escola
+    description: "Cadastro de unidades escolares pertencentes à rede municipal, com identificadores e localização anonimizados via hashing."
+    columns:
+      - name: id_escola
+        description: "Identificador único da unidade escolar na base de dados (Hash com salt aplicado sobre o id_escola original)."
+        data_type: INT64
+      - name: bairro
+        description: "Hash do bairro onde a unidade escolar está localizada (aplicado sobre o campo bairro original)."
+        data_type: INT64
+
+  - name: stg_turma
+    description: "Relacionamento entre alunos e turmas para o ano letivo, com dados de tempo anonimizados."
+    columns:
+      - name: ano
+        description: "Ano letivo da turma, anonimizado de forma determinística para o valor 2000."
+        data_type: INT64
+      - name: id_turma
+        description: "Identificador único da turma na base de dados (Hash com salt aplicado sobre o id_turma original)."
+        data_type: INT64
+      - name: id_aluno
+        description: "Identificador único do aluno associado à turma."
+        data_type: STRING
+
+  - name: stg_frequencia
+    description: "Registros de frequência escolar por disciplina e período, com mapeamento consistente de IDs de alunos e anonimização de datas."
+    columns:
+      - name: id_escola
+        description: "Identificador único da unidade escolar (Hash com salt)."
+        data_type: INT64
+      - name: id_aluno
+        description: "Identificador único do aluno, mapeado para garantir consistência com a tabela stg_aluno."
+        data_type: STRING
+      - name: id_turma
+        description: "Identificador único da turma (Hash com salt)."
+        data_type: INT64
+      - name: data_inicio
+        description: "Data de início do período de apuração da frequência (Ano anonimizado para 2000)."
+        data_type: STRING
+      - name: data_fim
+        description: "Data de fim do período de apuração da frequência (Ano anonimizado para 2000)."
+        data_type: STRING
+      - name: disciplina
+        description: "Nome da disciplina mapeado para identificadores genéricos (disciplina_1: Português, disciplina_2: Ciências, disciplina_3: Inglês, disciplina_4: Matemática)."
+        data_type: STRING
+      - name: frequencia
+        description: "Percentual de frequência calculado como 100 - (faltas_disciplina / dias_letivos)."
+        data_type: FLOAT64
+
+  - name: stg_avaliacao
+    description: "Notas e avaliações dos alunos por bimestre e disciplina. Os valores originais (0.0 a 10.0) receberam um ruído determinístico (jitter +/- 0.2) para anonimização."
+    columns:
+      - name: id_aluno
+        description: "Identificador único do aluno na base de dados."
+        data_type: STRING
+      - name: id_turma
+        description: "Identificador único da turma (Hash com salt)."
+        data_type: INT64
+      - name: frequencia
+        description: "Percentual de frequência geral do aluno no bimestre (campo original da tabela de avaliação)."
+        data_type: FLOAT64
+      - name: bimestre
+        description: "Identificador do bimestre (id_coc), variando de 1 a 4."
+        data_type: INT64
+      - name: disciplina_1
+        description: "Nota em Língua Portuguesa com aplicação de jitter aleatório."
+        data_type: FLOAT64
+      - name: disciplina_2
+        description: "Nota em Ciências com aplicação de jitter aleatório."
+        data_type: FLOAT64
+      - name: disciplina_3
+        description: "Nota em Língua Estrangeira (Inglês) com aplicação de jitter aleatório."
+        data_type: FLOAT64
+      - name: disciplina_4
+        description: "Nota em Matemática com aplicação de jitter aleatório."
+        data_type: FLOAT64

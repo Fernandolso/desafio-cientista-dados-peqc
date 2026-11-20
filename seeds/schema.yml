@@ -1,0 +1,18 @@
+version: 2
+
+seeds:
+  - name: seed_disciplinas
+    description: >
+      Dicionário das disciplinas. Na fonte, os nomes foram substituídos por códigos
+      genéricos (disciplina_1..4); o mapeamento vem da documentação dos dados
+      (rmi_schema.yml). Versionar o vocabulário como seed permite testar a coluna
+      de disciplina com `relationships` em vez de uma lista fixa no YAML.
+    columns:
+      - name: codigo_disciplina
+        description: Código da disciplina como aparece nas fontes.
+        data_tests: [unique, not_null]
+      - name: nome_disciplina
+        description: Nome da disciplina.
+        data_tests: [not_null]
+      - name: area_conhecimento
+        description: Área do conhecimento (BNCC).

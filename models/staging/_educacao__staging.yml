@@ -1,0 +1,245 @@
+version: 2
+
+# Critério dos testes (resumo; detalhes no README):
+#   * unique/not_null só em chaves e em colunas usadas em joins ou em métricas.
+#   * relationships onde um órfão distorceria uma métrica (aluno sem cadastro,
+#     escola inexistente). Órfãos já conhecidos na fonte viram `warn` com limite
+#     de erro: o pipeline segue, mas uma piora relevante interrompe.
+#   * faixas de valor (accepted_range) onde um valor fora da faixa é impossível
+#     (percentual > 100, nota > 10), não onde é só improvável.
+
+models:
+  - name: stg_educacao__aluno
+    description: >
+      Cadastro de alunos limpo. 1 linha por aluno. Dimensão usada para segmentar
+      métricas por faixa etária.
+    columns:
+      - name: id_aluno
+        description: Identificador do aluno (hash em hexadecimal). Chave primária.
+        data_tests:
+          # PK: duplicata aqui multiplicaria linhas em todo join com o aluno.
+          - unique
+          - not_null
+      - name: faixa_etaria
+        description: Faixa etária do aluno.
+        data_tests:
+          - not_null
+          # Domínio fechado: uma faixa nova (ex.: "18-29") precisa ser incluída
+          # em ordem_faixa_etaria e nos relatórios; o teste força essa revisão.
+          - accepted_values:
+              arguments:
+                values: ["0-5", "6-10", "11-14", "15-17", "18+"]
+      - name: ordem_faixa_etaria
+        description: Ordem da faixa etária (1 = 0-5 ... 5 = 18+), para ordenar relatórios.
+        data_tests:
+          - not_null
+      - name: id_bairro_residencia
+        description: Hash do bairro de residência. Não liga ao cadastro público de bairros.
+        data_tests:
+          # 0,07% nulo hoje; aceitamos até 1% antes de tratar como problema de carga.
+          - proporcao_nulos_ate:
+              arguments:
+                max_proporcao: 0.01
+
+  - name: stg_educacao__escola
+    description: Cadastro de escolas limpo. 1 linha por escola.
+    columns:
+      - name: id_escola
+        description: Identificador da escola (hash). Chave primária.
+        data_tests: [unique, not_null]
+      - name: id_bairro_escola
+        description: >
+          Hash do bairro da escola. É o único recorte territorial disponível
+          ("região" no enunciado). Usa salt diferente do bairro do aluno.
+        data_tests: [not_null]
+
+  - name: stg_educacao__turma
+    description: >
+      Vínculo aluno-turma no ano letivo (matrícula). 1 linha por aluno.
+    columns:
+      - name: id_aluno
+        description: Identificador do aluno. Chave primária.
+        data_tests:
+          # Documenta a premissa de "foto" com 1 vínculo por aluno. Se a fonte
+          # passar a trazer histórico de enturmação, este teste avisa que o
+          # grão mudou antes que algum join duplique alunos.
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_educacao__aluno')
+                field: id_aluno
+      - name: id_turma
+        description: Identificador da turma (hash).
+        data_tests: [not_null]
+      - name: ano_letivo
+        description: Ano letivo (anonimizado para 2000).
+        data_tests:
+          # O projeto assume um único ano letivo. Se chegar outro ano, as
+          # agregações anuais precisam passar a particionar por ano.
+          - accepted_values:
+              arguments:
+                values: [2000]
+                quote: false
+
+  - name: stg_educacao__frequencia
+    description: >
+      Frequência por aluno, turma, disciplina e período, deduplicada e com o
+      percentual corrigido. 1 linha por aluno x turma x disciplina x período.
+    data_tests:
+      # Grão declarado: garante que a deduplicação funcionou.
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              [id_aluno, id_turma, codigo_disciplina, data_inicio_periodo]
+      # Coerência interna das datas do período.
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "data_inicio_periodo <= data_fim_periodo"
+      # O percentual corrigido só pode faltar quando a flag de registro
+      # impossível estiver ligada; qualquer outro nulo é bug de transformação.
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "percentual_frequencia is not null or flag_faltas_excedem_dias_letivos"
+    columns:
+      - name: id_frequencia
+        description: Chave substituta (hash de aluno, turma, disciplina e início do período).
+        data_tests: [unique, not_null]
+      - name: id_escola
+        description: Escola em que a frequência foi apurada.
+        data_tests:
+          - not_null
+          # Frequência em escola inexistente não teria bairro e sumiria do mart.
+          - relationships:
+              arguments:
+                to: ref('stg_educacao__escola')
+                field: id_escola
+      - name: id_aluno
+        description: Identificador do aluno.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_educacao__aluno')
+                field: id_aluno
+      - name: id_turma
+        description: Identificador da turma em que a frequência foi apurada.
+        data_tests: [not_null]
+      - name: codigo_disciplina
+        description: Código da disciplina.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('seed_disciplinas')
+                field: codigo_disciplina
+      - name: data_inicio_periodo
+        description: Início do período de apuração.
+        data_tests: [not_null]
+      - name: data_fim_periodo
+        description: Fim do período de apuração.
+        data_tests: [not_null]
+      - name: dias_corridos_periodo
+        description: >
+          Dias corridos do período (fim - início + 1). Usado como peso na média
+          anual, já que a fonte não traz os dias letivos de cada período.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+                max_value: 31
+      - name: frequencia_bruta
+        description: Valor original da fonte, mantido para auditoria.
+      - name: razao_faltas_dias_letivos
+        description: Faltas / dias letivos, recuperada como 100 - frequencia_bruta.
+      - name: percentual_frequencia
+        description: Percentual de frequência corrigido (0 a 100). NULL quando o registro é impossível.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 100
+      - name: flag_faltas_excedem_dias_letivos
+        description: Verdadeiro quando faltas > dias letivos (registro impossível, ~0,07%).
+        data_tests: [not_null]
+
+  - name: stg_educacao__avaliacao
+    description: >
+      Notas e frequência bimestral, deduplicadas. 1 linha por aluno x turma x bimestre.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [id_aluno, id_turma, bimestre]
+    columns:
+      - name: id_aluno
+        description: Identificador do aluno.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_educacao__aluno')
+                field: id_aluno
+      - name: id_turma
+        description: Identificador da turma.
+        data_tests:
+          - not_null
+          # Órfão conhecido: 183 linhas (<0,1%) citam turma ausente no vínculo
+          # aluno-turma. Avisa sempre, só falha se passar de 2.000 linhas (~1%).
+          - relationships:
+              arguments:
+                to: ref('stg_educacao__turma')
+                field: id_turma
+              config:
+                severity: error
+                warn_if: ">0"
+                error_if: ">2000"
+      - name: bimestre
+        description: Bimestre letivo (1 a 4).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4]
+                quote: false
+      - name: percentual_frequencia_bimestre
+        description: Frequência geral do aluno no bimestre (0 a 100).
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 100
+          - proporcao_nulos_ate:
+              arguments:
+                max_proporcao: 0.02
+      - name: nota_lingua_portuguesa
+        description: Nota de Língua Portuguesa (0-10).
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 10}
+          - proporcao_nulos_ate:
+              arguments: {max_proporcao: 0.25}
+      - name: nota_ciencias
+        description: Nota de Ciências (0-10).
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 10}
+          - proporcao_nulos_ate:
+              arguments: {max_proporcao: 0.25}
+      - name: nota_lingua_estrangeira
+        description: Nota de Língua Estrangeira (Inglês). 100% nula nesta extração.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 10}
+          # Avisa (sem falhar) que a disciplina veio sem nenhuma nota: é um
+          # problema da extração a reportar à origem, não do pipeline.
+          - dbt_utils.at_least_one:
+              config:
+                severity: warn
+      - name: nota_matematica
+        description: Nota de Matemática (0-10).
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 10}
+          - proporcao_nulos_ate:
+              arguments: {max_proporcao: 0.25}
