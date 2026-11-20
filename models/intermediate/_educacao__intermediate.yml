@@ -1,0 +1,281 @@
+version: 2
+
+models:
+  - name: int_educacao__frequencia_mensal_aluno_periodo
+    description: >
+      FONTE DE COMPARAÇÃO (registro mensal, com erro de fórmula corrigido por
+      hipótese). Frequência média do aluno (4 disciplinas) em cada escola e
+      período de apuração. 1 linha por aluno x escola x período.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [id_aluno, id_escola, data_inicio_periodo]
+    columns:
+      - name: id_aluno
+        description: Identificador do aluno.
+        data_tests: [not_null]
+      - name: id_escola
+        description: Escola em que a frequência foi apurada.
+        data_tests: [not_null]
+      - name: data_inicio_periodo
+        description: Início do período de apuração.
+        data_tests: [not_null]
+      - name: data_fim_periodo
+        description: Fim do período de apuração.
+      - name: dias_corridos_periodo
+        description: Dias corridos do período (peso da média anual).
+        data_tests: [not_null]
+      - name: percentual_frequencia_periodo
+        description: Média do percentual de frequência das disciplinas no período.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 100}
+      - name: qtd_registros
+        description: Registros de disciplina x turma agregados na linha.
+      - name: qtd_disciplinas
+        description: Disciplinas com frequência válida no período (esperado 4).
+      - name: qtd_turmas
+        description: Turmas distintas do aluno nesta escola no período.
+
+  - name: int_educacao__frequencia_mensal_aluno_escola
+    description: >
+      FONTE DE COMPARAÇÃO (registro mensal, com erro de fórmula corrigido por
+      hipótese; cobre só até julho). Frequência anual do aluno em cada escola,
+      ponderada pelos dias de cada período, com as flags de elegibilidade e de
+      absenteísmo crônico. 1 linha por aluno x escola. Alimenta as colunas
+      `*_registro_mensal` dos marts.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [id_aluno, id_escola]
+      # Um aluno crônico tem de ser elegível: a flag não pode ser ligada com
+      # poucos dias de dados.
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "not flag_absenteismo_cronico or flag_elegivel_taxa"
+    columns:
+      - name: id_aluno
+        description: Identificador do aluno.
+        data_tests: [not_null]
+      - name: id_escola
+        description: Identificador da escola.
+        data_tests: [not_null]
+      - name: id_bairro_escola
+        description: Hash do bairro da escola.
+        data_tests:
+          # Se falhar, existe frequência em escola fora do cadastro (o LEFT JOIN
+          # deixou o órfão visível aqui em vez de descartá-lo).
+          - not_null
+      - name: faixa_etaria
+        description: Faixa etária do aluno ('nao_informada' se o aluno não estiver no cadastro).
+        data_tests: [not_null]
+      - name: ordem_faixa_etaria
+        description: Ordem da faixa etária, para relatórios.
+      - name: percentual_frequencia_anual
+        description: Frequência anual (%), média dos períodos ponderada por dias corridos.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 100}
+      - name: dias_observados
+        description: Soma dos dias corridos dos períodos com frequência válida.
+      - name: qtd_periodos
+        description: Quantidade de períodos com frequência apurada.
+      - name: data_primeiro_periodo
+        description: Início do primeiro período do aluno na escola.
+      - name: data_ultimo_periodo
+        description: Fim do último período do aluno na escola.
+      - name: flag_elegivel_taxa
+        description: Verdadeiro se o aluno tem pelo menos var('min_dias_observados') dias apurados.
+        data_tests: [not_null]
+      - name: flag_absenteismo_cronico
+        description: >
+          Verdadeiro se o aluno é elegível e tem frequência anual abaixo de
+          var('limiar_absenteismo_cronico') (75%).
+        data_tests: [not_null]
+
+  - name: int_educacao__escola_principal_aluno
+    description: >
+      Escola principal de cada aluno no ano (a de mais dias registrados). É a
+      ponte aluno -> escola da fonte principal, já que a `avaliacao` não traz
+      escola. Usa só chaves e datas do registro mensal, não o valor com erro.
+      1 linha por aluno.
+    columns:
+      - name: id_aluno
+        description: Identificador do aluno. Chave primária.
+        data_tests:
+          # Um aluno com duas escolas principais seria contado duas vezes nos marts.
+          - unique
+          - not_null
+      - name: id_escola
+        description: Escola com mais dias registrados para o aluno.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_educacao__escola')
+                field: id_escola
+      - name: id_bairro_escola
+        description: Hash do bairro da escola principal.
+        data_tests: [not_null]
+      - name: dias_na_escola_principal
+        description: Dias corridos registrados na escola principal.
+      - name: qtd_escolas_no_ano
+        description: Quantas escolas o aluno frequentou no ano (1 = sem transferência).
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 1, max_value: 10}
+
+  - name: int_educacao__frequencia_bimestral_aluno
+    description: >
+      FONTE PRINCIPAL de frequência (boletim, tabela `avaliacao`). Frequência
+      anual do aluno (média dos bimestres), com escola principal e as flags de
+      elegibilidade e de absenteísmo crônico. 1 linha por aluno. Alimenta as
+      colunas principais dos marts e o ranking.
+    data_tests:
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "not flag_absenteismo_cronico or flag_elegivel_taxa"
+    columns:
+      - name: id_aluno
+        description: Identificador do aluno. Chave primária.
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_educacao__aluno')
+                field: id_aluno
+      - name: id_escola
+        description: >
+          Escola principal do aluno. Nula se o aluno não tem nenhum registro
+          mensal (hoje, nenhum caso); esses alunos ficam fora dos marts.
+        data_tests:
+          - proporcao_nulos_ate:
+              arguments: {max_proporcao: 0.01}
+      - name: id_bairro_escola
+        description: Hash do bairro da escola principal.
+      - name: faixa_etaria
+        description: Faixa etária do aluno ('nao_informada' se fora do cadastro).
+        data_tests: [not_null]
+      - name: ordem_faixa_etaria
+        description: Ordem da faixa etária, para relatórios.
+      - name: percentual_frequencia_anual
+        description: Média dos percentuais bimestrais de frequência (0 a 100).
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 100}
+      - name: qtd_bimestres
+        description: Bimestres com frequência preenchida.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 1, max_value: 4}
+      - name: primeiro_bimestre
+        description: Primeiro bimestre com frequência.
+      - name: ultimo_bimestre
+        description: Último bimestre com frequência.
+      - name: flag_elegivel_taxa
+        description: Verdadeiro se o aluno tem ao menos var('min_bimestres_observados') bimestre(s).
+        data_tests: [not_null]
+      - name: flag_absenteismo_cronico
+        description: Verdadeiro se elegível e com frequência anual abaixo de var('limiar_absenteismo_cronico') (75%).
+        data_tests: [not_null]
+
+unit_tests:
+  # Testa a lógica, não os dados: média ponderada, exclusão de quem tem poucos
+  # dias e limiar estrito (< 75, e não <= 75). Roda com `dbt test --select test_type:unit`.
+  - name: test_frequencia_anual_ponderada_e_classificacao
+    description: >
+      Aluno A: 31 dias com 60% e 9 dias com 100% -> média ponderada 69% (a média
+      simples daria 80% e esconderia o absenteísmo) -> crônico.
+      Aluno B: exatamente 75% -> não crônico (limiar estrito).
+      Aluno C: 50%, mas só 9 dias observados -> não elegível, não crônico.
+      Aluno D: sem cadastro de aluno -> faixa 'nao_informada', linha mantida.
+    model: int_educacao__frequencia_mensal_aluno_escola
+    given:
+      - input: ref('int_educacao__frequencia_mensal_aluno_periodo')
+        rows:
+          - {id_aluno: "a", id_escola: 1, data_inicio_periodo: "2000-03-01", data_fim_periodo: "2000-03-31", dias_corridos_periodo: 31, percentual_frequencia_periodo: 60.0}
+          - {id_aluno: "a", id_escola: 1, data_inicio_periodo: "2000-05-01", data_fim_periodo: "2000-05-09", dias_corridos_periodo: 9, percentual_frequencia_periodo: 100.0}
+          - {id_aluno: "b", id_escola: 1, data_inicio_periodo: "2000-03-01", data_fim_periodo: "2000-03-31", dias_corridos_periodo: 31, percentual_frequencia_periodo: 75.0}
+          - {id_aluno: "c", id_escola: 1, data_inicio_periodo: "2000-05-01", data_fim_periodo: "2000-05-09", dias_corridos_periodo: 9, percentual_frequencia_periodo: 50.0}
+          - {id_aluno: "d", id_escola: 1, data_inicio_periodo: "2000-03-01", data_fim_periodo: "2000-03-31", dias_corridos_periodo: 31, percentual_frequencia_periodo: 90.0}
+      - input: ref('stg_educacao__aluno')
+        rows:
+          - {id_aluno: "a", faixa_etaria: "6-10", ordem_faixa_etaria: 2}
+          - {id_aluno: "b", faixa_etaria: "6-10", ordem_faixa_etaria: 2}
+          - {id_aluno: "c", faixa_etaria: "0-5", ordem_faixa_etaria: 1}
+      - input: ref('stg_educacao__escola')
+        rows:
+          - {id_escola: 1, id_bairro_escola: 10}
+    expect:
+      rows:
+        - {id_aluno: "a", percentual_frequencia_anual: 69.0, dias_observados: 40, flag_elegivel_taxa: true, flag_absenteismo_cronico: true, faixa_etaria: "6-10"}
+        - {id_aluno: "b", percentual_frequencia_anual: 75.0, dias_observados: 31, flag_elegivel_taxa: true, flag_absenteismo_cronico: false, faixa_etaria: "6-10"}
+        - {id_aluno: "c", percentual_frequencia_anual: 50.0, dias_observados: 9, flag_elegivel_taxa: false, flag_absenteismo_cronico: false, faixa_etaria: "0-5"}
+        - {id_aluno: "d", percentual_frequencia_anual: 90.0, dias_observados: 31, flag_elegivel_taxa: true, flag_absenteismo_cronico: false, faixa_etaria: "nao_informada"}
+
+  - name: test_escola_principal_por_dias_e_desempate
+    description: >
+      Aluno A: escola 1 com 2 períodos (61 dias) e escola 2 com 1 período mais
+      recente (31 dias) -> escola 1, a de mais dias. As 4 disciplinas do mesmo
+      período não podem multiplicar os dias.
+      Aluno B: empate de 31 dias -> escola 2, a do período mais recente.
+    model: int_educacao__escola_principal_aluno
+    given:
+      - input: ref('stg_educacao__frequencia')
+        rows:
+          - {id_aluno: "a", id_escola: 1, codigo_disciplina: "disciplina_1", data_inicio_periodo: "2000-03-01", data_fim_periodo: "2000-03-31", dias_corridos_periodo: 31}
+          - {id_aluno: "a", id_escola: 1, codigo_disciplina: "disciplina_2", data_inicio_periodo: "2000-03-01", data_fim_periodo: "2000-03-31", dias_corridos_periodo: 31}
+          - {id_aluno: "a", id_escola: 1, codigo_disciplina: "disciplina_1", data_inicio_periodo: "2000-04-01", data_fim_periodo: "2000-04-30", dias_corridos_periodo: 30}
+          - {id_aluno: "a", id_escola: 2, codigo_disciplina: "disciplina_1", data_inicio_periodo: "2000-05-01", data_fim_periodo: "2000-05-31", dias_corridos_periodo: 31}
+          - {id_aluno: "b", id_escola: 1, codigo_disciplina: "disciplina_1", data_inicio_periodo: "2000-03-01", data_fim_periodo: "2000-03-31", dias_corridos_periodo: 31}
+          - {id_aluno: "b", id_escola: 2, codigo_disciplina: "disciplina_1", data_inicio_periodo: "2000-05-01", data_fim_periodo: "2000-05-31", dias_corridos_periodo: 31}
+      - input: ref('stg_educacao__escola')
+        rows:
+          - {id_escola: 1, id_bairro_escola: 10}
+          - {id_escola: 2, id_bairro_escola: 20}
+    expect:
+      rows:
+        - {id_aluno: "a", id_escola: 1, id_bairro_escola: 10, dias_na_escola_principal: 61, qtd_escolas_no_ano: 2}
+        - {id_aluno: "b", id_escola: 2, id_bairro_escola: 20, dias_na_escola_principal: 31, qtd_escolas_no_ano: 2}
+
+  - name: test_frequencia_bimestral_media_e_classificacao
+    description: >
+      Aluno A: no 1º bimestre está em 2 turmas (60% e 80%, média 70%) e tem 70%
+      no 2º -> anual 70%, crônico. Sem a média por bimestre, a turma extra
+      pesaria mais.
+      Aluno B: exatamente 75% em 1 bimestre -> não crônico (limiar estrito).
+      Aluno C: 1º bimestre nulo e 50% no 2º -> o nulo não vira zero; anual 50%.
+      Aluno D: sem escola principal -> linha mantida, escola nula.
+    model: int_educacao__frequencia_bimestral_aluno
+    given:
+      - input: ref('stg_educacao__avaliacao')
+        rows:
+          - {id_aluno: "a", id_turma: 1, bimestre: 1, percentual_frequencia_bimestre: 60.0}
+          - {id_aluno: "a", id_turma: 2, bimestre: 1, percentual_frequencia_bimestre: 80.0}
+          - {id_aluno: "a", id_turma: 1, bimestre: 2, percentual_frequencia_bimestre: 70.0}
+          - {id_aluno: "b", id_turma: 1, bimestre: 1, percentual_frequencia_bimestre: 75.0}
+          - {id_aluno: "c", id_turma: 1, bimestre: 1, percentual_frequencia_bimestre: null}
+          - {id_aluno: "c", id_turma: 1, bimestre: 2, percentual_frequencia_bimestre: 50.0}
+          - {id_aluno: "d", id_turma: 1, bimestre: 1, percentual_frequencia_bimestre: 90.0}
+      - input: ref('int_educacao__escola_principal_aluno')
+        rows:
+          - {id_aluno: "a", id_escola: 1, id_bairro_escola: 10}
+          - {id_aluno: "b", id_escola: 1, id_bairro_escola: 10}
+          - {id_aluno: "c", id_escola: 2, id_bairro_escola: 20}
+      - input: ref('stg_educacao__aluno')
+        rows:
+          - {id_aluno: "a", faixa_etaria: "6-10", ordem_faixa_etaria: 2}
+          - {id_aluno: "b", faixa_etaria: "6-10", ordem_faixa_etaria: 2}
+          - {id_aluno: "c", faixa_etaria: "0-5", ordem_faixa_etaria: 1}
+          - {id_aluno: "d", faixa_etaria: "11-14", ordem_faixa_etaria: 3}
+    expect:
+      rows:
+        - {id_aluno: "a", id_escola: 1, percentual_frequencia_anual: 70.0, qtd_bimestres: 2, flag_elegivel_taxa: true, flag_absenteismo_cronico: true}
+        - {id_aluno: "b", id_escola: 1, percentual_frequencia_anual: 75.0, qtd_bimestres: 1, flag_elegivel_taxa: true, flag_absenteismo_cronico: false}
+        - {id_aluno: "c", id_escola: 2, percentual_frequencia_anual: 50.0, qtd_bimestres: 1, flag_elegivel_taxa: true, flag_absenteismo_cronico: true}
+        - {id_aluno: "d", id_escola: null, percentual_frequencia_anual: 90.0, qtd_bimestres: 1, flag_elegivel_taxa: true, flag_absenteismo_cronico: false}
