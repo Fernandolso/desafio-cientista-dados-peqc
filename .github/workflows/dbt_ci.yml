@@ -1,0 +1,67 @@
+name: dbt CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  # 1) Sempre roda, sem credenciais: valida YAML, refs, configs e Jinja.
+  validar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "dbt-core>=1.10,<2.0" "dbt-duckdb>=1.10,<2.0"
+      - run: dbt deps
+      - name: dbt parse (target local, não precisa de dados)
+        run: dbt parse --target local
+
+  # 2) Build completo no BigQuery, em um dataset isolado por execução.
+  #    Só roda se o secret GCP_SA_KEY estiver configurado no repositório.
+  build_bigquery:
+    needs: validar
+    runs-on: ubuntu-latest
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID || 'desafio-tecnico-515021' }}
+      DBT_DATASET: dbt_ci_${{ github.run_id }}
+      GCP_KEYFILE_PATH: /tmp/gcp_key.json
+      HAS_KEY: ${{ secrets.GCP_SA_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_KEY == 'true'
+      - uses: actions/setup-python@v5
+        if: env.HAS_KEY == 'true'
+        with:
+          python-version: "3.12"
+      - name: Instalar dbt
+        if: env.HAS_KEY == 'true'
+        run: pip install "dbt-core>=1.10,<2.0" "dbt-bigquery>=1.10,<2.0"
+      - name: Credenciais
+        if: env.HAS_KEY == 'true'
+        run: echo '${{ secrets.GCP_SA_KEY }}' > "$GCP_KEYFILE_PATH"
+      - name: dbt build
+        if: env.HAS_KEY == 'true'
+        run: |
+          dbt deps
+          dbt build --target ci
+      - name: Limpar datasets do CI
+        if: always() && env.HAS_KEY == 'true'
+        run: |
+          pip install google-cloud-bigquery
+          python - <<'PY'
+          import os
+          from google.cloud import bigquery
+          client = bigquery.Client.from_service_account_json(os.environ["GCP_KEYFILE_PATH"])
+          prefixo = os.environ["DBT_DATASET"]
+          for ds in client.list_datasets():
+              if ds.dataset_id.startswith(prefixo):
+                  client.delete_dataset(ds.dataset_id, delete_contents=True, not_found_ok=True)
+                  print("removido", ds.dataset_id)
+          PY
+      - name: Aviso
+        if: env.HAS_KEY != 'true'
+        run: echo "Secret GCP_SA_KEY ausente; build no BigQuery pulado (veja README)."
