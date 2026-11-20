@@ -1,0 +1,17 @@
+version: 2
+
+exposures:
+  - name: analise_absenteismo_cronico
+    label: Análise de absenteísmo crônico (README + notebook)
+    type: analysis
+    maturity: medium
+    description: >
+      Análise entregue aos gestores da SME: absenteísmo crônico por escola e
+      bairro (fonte principal: boletim), para orientar a busca ativa. Declarar a exposure
+      faz o lineage mostrar quem consome os marts, e `dbt build --select
+      +exposure:analise_absenteismo_cronico` reconstrói só o necessário.
+    owner:
+      name: Fernando Oliveira
+    depends_on:
+      - ref('mart_educacao__absenteismo_escola')
+      - ref('mart_educacao__absenteismo_bairro')

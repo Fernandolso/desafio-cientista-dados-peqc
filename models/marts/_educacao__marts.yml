@@ -1,0 +1,170 @@
+version: 2
+
+# Tipos do contrato: o BigQuery chama o ponto flutuante de float64; o DuckDB
+# (target local), de double. O Jinja escolhe o nome certo para cada adapter.
+
+models:
+  - name: mart_educacao__absenteismo_escola
+    description: >
+      Absenteísmo crônico (frequência anual < 75%) por escola. 1 linha por escola.
+      Responde: quais escolas concentram alunos com frequência abaixo do mínimo e
+      merecem ação de busca ativa?
+      USE AS COLUNAS PRINCIPAIS (fonte: boletim, tabela `avaliacao`). As colunas
+      `*_registro_mensal` vêm da tabela `frequencia`, que chegou com ERRO DE
+      FÓRMULA na origem e foi reconstruída por hipótese; servem só para comparar.
+      Ler junto com `pct_alunos_0_5` e `flag_amostra_pequena`.
+    config:
+      # Contrato: o mart é a interface com painéis e outras equipes. O build
+      # falha se o SQL mudar nome ou tipo de coluna, antes de quebrar quem consome.
+      contract:
+        enforced: true
+    data_tests:
+      # Coerência das contagens nas duas fontes: crônicos ⊆ elegíveis.
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "qtd_alunos_absenteismo_cronico <= qtd_alunos_elegiveis"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "qtd_alunos_elegiveis <= qtd_alunos_com_frequencia"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "qtd_alunos_absenteismo_cronico_registro_mensal <= qtd_alunos_elegiveis_registro_mensal"
+      # Volume: hoje são 521 escolas. Uma queda grande indica perda de dados no
+      # caminho (join ou filtro mal feito), não uma mudança real.
+      - dbt_expectations.expect_table_row_count_to_be_between:
+          arguments:
+            min_value: 450
+            max_value: 1600
+    columns:
+      - name: id_escola
+        description: Identificador da escola. Chave primária.
+        data_type: int64
+        constraints:
+          - type: not_null
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_educacao__escola')
+                field: id_escola
+      - name: id_bairro_escola
+        description: Hash do bairro da escola.
+        data_type: int64
+        data_tests: [not_null]
+      - name: qtd_alunos_com_frequencia
+        description: "[Principal: boletim] Alunos com a escola como escola principal e frequência bimestral preenchida."
+        data_type: int64
+      - name: qtd_alunos_elegiveis
+        description: "[Principal: boletim] Alunos com bimestres suficientes (denominador da taxa)."
+        data_type: int64
+      - name: qtd_alunos_absenteismo_cronico
+        description: "[Principal: boletim] Alunos elegíveis com frequência anual abaixo do limiar."
+        data_type: int64
+      - name: taxa_absenteismo_cronico
+        description: "[Principal: boletim] Percentual (0-100) de alunos elegíveis em absenteísmo crônico. Métrica recomendada."
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 100}
+      - name: frequencia_media_alunos
+        description: "[Principal: boletim] Média da frequência anual dos alunos elegíveis (%)."
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 100}
+      - name: pct_alunos_0_5
+        description: "[Principal: boletim] Percentual dos alunos elegíveis na faixa 0-5 anos (contexto para ler a taxa)."
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+      - name: flag_amostra_pequena
+        description: Verdadeiro se a escola tem menos que var('min_alunos_ranking') alunos elegíveis na fonte principal.
+        data_type: bool
+        data_tests: [not_null]
+      - name: ranking_absenteismo
+        description: >
+          [Principal: boletim] Posição da escola por taxa (1 = maior taxa) entre
+          as escolas sem amostra pequena. NULL para escolas com amostra pequena.
+        data_type: int64
+      - name: qtd_alunos_elegiveis_registro_mensal
+        description: "[Comparação: registro mensal, com erro de fórmula na origem] Alunos elegíveis pelo registro mensal."
+        data_type: int64
+      - name: qtd_alunos_absenteismo_cronico_registro_mensal
+        description: "[Comparação: registro mensal, com erro de fórmula na origem] Alunos abaixo do limiar pelo registro mensal."
+        data_type: int64
+      - name: taxa_absenteismo_cronico_registro_mensal
+        description: >
+          [Comparação: registro mensal, com erro de fórmula na origem] Taxa pela
+          tabela `frequencia` corrigida, cobrindo só até julho. Não usar sozinha
+          para decisões.
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 100}
+      - name: diferenca_taxas_pp
+        description: >
+          Taxa principal menos taxa do registro mensal, em pontos percentuais.
+          Mostra o tamanho da divergência entre as fontes em cada escola.
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+      - name: limiar_absenteismo_utilizado
+        description: Limiar de frequência usado no cálculo (var limiar_absenteismo_cronico).
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+
+  - name: mart_educacao__absenteismo_bairro
+    description: >
+      Absenteísmo crônico agregado pelo bairro da escola, o único recorte
+      territorial disponível. 1 linha por bairro (hash). Mesma regra do mart de
+      escolas: colunas principais pelo boletim (recomendado); colunas
+      `*_registro_mensal` só para comparação (fonte com erro de fórmula).
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "qtd_alunos_absenteismo_cronico <= qtd_alunos_elegiveis"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "qtd_alunos_absenteismo_cronico_registro_mensal <= qtd_alunos_elegiveis_registro_mensal"
+    columns:
+      - name: id_bairro_escola
+        description: Hash do bairro da escola. Chave primária.
+        data_type: int64
+        constraints:
+          - type: not_null
+        data_tests: [unique, not_null]
+      - name: qtd_escolas
+        description: Escolas do bairro que são escola principal de algum aluno.
+        data_type: int64
+      - name: qtd_alunos_elegiveis
+        description: "[Principal: boletim] Alunos elegíveis nas escolas do bairro."
+        data_type: int64
+      - name: qtd_alunos_absenteismo_cronico
+        description: "[Principal: boletim] Alunos elegíveis em absenteísmo crônico."
+        data_type: int64
+      - name: taxa_absenteismo_cronico
+        description: "[Principal: boletim] Percentual (0-100) de alunos elegíveis em absenteísmo crônico. Métrica recomendada."
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments: {min_value: 0, max_value: 100}
+      - name: frequencia_media_alunos
+        description: "[Principal: boletim] Média da frequência anual dos alunos elegíveis (%)."
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+      - name: pct_alunos_0_5
+        description: "[Principal: boletim] Percentual de alunos elegíveis na faixa 0-5 anos."
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+      - name: flag_amostra_pequena
+        description: Verdadeiro se o bairro tem menos que var('min_alunos_ranking') alunos elegíveis na fonte principal.
+        data_type: bool
+      - name: qtd_alunos_elegiveis_registro_mensal
+        description: "[Comparação: registro mensal, com erro de fórmula na origem] Alunos elegíveis pelo registro mensal."
+        data_type: int64
+      - name: qtd_alunos_absenteismo_cronico_registro_mensal
+        description: "[Comparação: registro mensal, com erro de fórmula na origem] Alunos abaixo do limiar pelo registro mensal."
+        data_type: int64
+      - name: taxa_absenteismo_cronico_registro_mensal
+        description: "[Comparação: registro mensal, com erro de fórmula na origem] Taxa pela tabela `frequencia` corrigida. Não usar sozinha para decisões."
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
+      - name: diferenca_taxas_pp
+        description: Taxa principal menos taxa do registro mensal, em pontos percentuais.
+        data_type: "{{ 'float64' if target.type == 'bigquery' else 'double' }}"
