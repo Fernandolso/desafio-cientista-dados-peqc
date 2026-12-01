@@ -3,7 +3,7 @@ name: dbt CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
 
 jobs:
@@ -42,7 +42,9 @@ jobs:
         run: pip install "dbt-core>=1.10,<2.0" "dbt-bigquery>=1.10,<2.0"
       - name: Credenciais
         if: env.HAS_KEY == 'true'
-        run: echo '${{ secrets.GCP_SA_KEY }}' > "$GCP_KEYFILE_PATH"
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+        run: printf '%s' "$GCP_SA_KEY" > "$GCP_KEYFILE_PATH"
       - name: dbt build
         if: env.HAS_KEY == 'true'
         run: |
@@ -55,12 +57,14 @@ jobs:
           python - <<'PY'
           import os
           from google.cloud import bigquery
-          client = bigquery.Client.from_service_account_json(os.environ["GCP_KEYFILE_PATH"])
+          client = bigquery.Client.from_service_account_json(
+              os.environ["GCP_KEYFILE_PATH"], project=os.environ["GCP_PROJECT_ID"]
+          )
           prefixo = os.environ["DBT_DATASET"]
           for ds in client.list_datasets():
-              if ds.dataset_id.startswith(prefixo):
-                  client.delete_dataset(ds.dataset_id, delete_contents=True, not_found_ok=True)
-                  print("removido", ds.dataset_id)
+              if ds.dataset_id == prefixo or ds.dataset_id.startswith(prefixo + "_"):
+                  client.delete_dataset(ds.reference, delete_contents=True, not_found_ok=True)
+                  print("removido", ds.full_dataset_id)
           PY
       - name: Aviso
         if: env.HAS_KEY != 'true'
