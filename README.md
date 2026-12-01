@@ -341,8 +341,16 @@ a severidade é graduada: aviso sempre, erro se piorar além de um limite.
 - **Freshness** nas sources (warn 30 dias, erro 90), pelo metadado de última modificação do BigQuery.
 - **Hook `on-run-end`** (`macros/resumo_execucao.sql`): lista os avisos e erros no fim do log. Só escreve no log,
   porque o Sandbox não aceita DML.
-- **CI** (`.github/workflows/dbt_ci.yml`): todo push roda `dbt parse`. Com o secret `GCP_SA_KEY` configurado,
-  roda `dbt build` completo num dataset isolado por execução, que é apagado no fim.
+- **CI** (`.github/workflows/dbt_ci.yml`): todo push no `master` e todo PR rodam `dbt parse` nos targets `local`
+  (DuckDB) e `ci` (BigQuery), sem precisar de credenciais. Com o secret `GCP_SA_KEY` configurado, roda também
+  `dbt build` completo num dataset isolado por execução (`dbt_ci_<run_id>_*`), que é apagado no fim.
+
+  Para habilitar o build no BigQuery:
+  1. Crie uma conta de serviço no projeto GCP com os papéis **BigQuery Data Editor** e **BigQuery Job User**
+     (ela precisa criar e apagar datasets e ler o dataset `raw`).
+  2. Gere uma chave JSON para essa conta (IAM → Contas de serviço → Chaves → Adicionar chave).
+  3. No GitHub, em *Settings → Secrets and variables → Actions*, crie o secret `GCP_SA_KEY` com o conteúdo do JSON.
+  4. Opcional: crie a variável `GCP_PROJECT_ID` se o projeto não for o padrão do `profiles.yml`.
 
 ### Resultado atual
 `dbt build`: **PASS 135 · WARN 4 · ERROR 0**. Os 4 avisos são intencionais e documentados: órfãos de turma, Inglês
