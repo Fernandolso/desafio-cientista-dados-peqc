@@ -222,7 +222,7 @@ utilizada nos marts. A tabela a seguir resume as diferenças entre elas.
 | Como a documentação da fonte descreve | campo **calculado**: `100 - (faltas / dias_letivos)` | **campo original** da tabela de avaliação |
 | Qualidade do valor | **erro de fórmula**: falta o fator 100, valores entre 97,3 e 100 | percentual de 0 a 100, sem correção |
 | Período coberto | só até julho | os 4 bimestres |
-| Padrão por idade (% abaixo de 75%) | ~10% em todas as faixas | 47% na faixa 0-5, 6% na faixa 15-17 |
+| Padrão por idade (% abaixo de 75%, fev a 17/07) | ~5% em todas as faixas | 45% na faixa 0-5, 6% na faixa 15-17 |
 | Escola | na própria linha | não tem: vem da escola principal do aluno |
 
 **O erro.** De acordo com a documentação da fonte, o campo `frequencia` é calculado como `100 - (faltas / dias_letivos)`,
